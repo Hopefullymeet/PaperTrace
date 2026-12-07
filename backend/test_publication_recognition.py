@@ -28,3 +28,16 @@ class PublicationRecognitionTest(unittest.TestCase):
         records, certain = recognize_publication({"title": self.title}, self.title + " Wei Zhang", "", [])
         self.assertFalse(certain)
         self.assertEqual(len(records), 2)
+
+    @patch("bibliography.fetch")
+    @patch("bibliography.json_response")
+    def test_arxiv_title_fallback_requires_author_and_full_title(self, search, fetch):
+        search.return_value = {"message": {"items": []}}
+        fetch.return_value = b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+            <id>https://arxiv.org/abs/2509.12345v1</id><title>EditBench: Human Evaluation</title>
+            <author><name>Jane Doe</name></author></entry></feed>"""
+        index = {"title": "E DIT B ENCH : H UMAN E VALUATION", "author_line": "Jane Doe1,2"}
+        rows, confident = recognize_publication(index, "", "", [])
+        self.assertTrue(confident)
+        self.assertEqual(rows[0]["arxiv_id"], "2509.12345v1")
+        self.assertEqual(recognize_publication({**index, "author_line": "Other Author"}, "", "", []), ([], False))

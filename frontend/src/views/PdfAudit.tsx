@@ -75,6 +75,16 @@ export function PdfAudit({ topic, initialReport }: { topic: string; initialRepor
   }
   return <ManuscriptReader key={version.version_id} topic={topic} draft={doc.draft_id}
     name={doc.name} version={version} report={report} busy={workspace.busy}
+    papers={papers.filter(p => p.source_versions[0]?.available_scope === 'full_text')}
+    onResolve={async (key, paperId) => {
+      const updated = await workspace.write('draft.resolve_reference', { ...scope, draft_id: doc.draft_id,
+        version_id: version.version_id, ref_key: key, paper_id: paperId })
+      const snapshot = updated.versions.find(v => v.version_id === version.version_id)
+      if (snapshot) {
+        selectReport('')
+        await wholeAudit(updated.draft_id, snapshot, true)
+      }
+    }}
     onAsk={ask} onError={workspace.report}
     onLocalizedCheck={() => { selectReport(''); void wholeAudit(doc.draft_id, version).catch(workspace.report) }}
     onChoose={() => { reset(); setActive('') }}/>

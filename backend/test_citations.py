@@ -60,6 +60,14 @@ class TestIndexer(unittest.TestCase):
             self.assertEqual(version["references"][0]["status"], "unmatched")
             self.assertEqual(version["sentences"][0]["cites"], ["1"])
 
+    def test_conference_header_and_wrapped_title(self):
+        for header in ("Published as a conference paper at ICLR 2026", "Under review at ICLR 2026",
+                       "Proceedings of ICLR 2026"):
+            parsed = parse_document([header + "\nA benchmark for editing and\nEvaluation\nJane Doe"])
+            self.assertEqual(parsed["metadata"]["title"], "A benchmark for editing and Evaluation")
+            self.assertEqual(parsed["metadata"]["author_line"], "Jane Doe")
+            self.assertEqual(parsed["metadata"]["year"], "2026")
+
     def test_author_year_and_index_only_mentions(self):
         result = parse_document(["Article\nAuthor\nThe dataset is reused (Doe et al., 2020).\nReferences\n"
                                  "Jane Doe, Alice North. 2020. A benchmark for evidence attribution. In Proceedings.\n"])
@@ -113,6 +121,14 @@ class TestCitationWorkflow(unittest.TestCase):
 
     def import_draft(self):
         return call(self.worker, "draft.import", topic_id=self.topic, name="Draft.pdf", content=make_pdf(*self.draft_text))
+
+    def test_match_uses_recognized_metadata_with_populated_pdf_index(self):
+        row = self.worker.get("paper", self.paper["paper_id"])
+        row["metadata"] = {"title": "A study outside the available corpus", "authors": ["Sam Smith"], "year": 2024}
+        with self.worker.db:
+            self.worker.put("paper", row["paper_id"], row)
+        refs = self.import_draft()["versions"][0]["references"]
+        self.assertEqual([r["status"] for r in refs], ["matched"] * 3)
 
     def test_suggestions_ground_unreferenced_clauses_and_recheck_changed_source(self):
         v1, v2 = (paper["source_version_id"] for paper in (self.paper, self.wrong))
@@ -207,6 +223,37 @@ class TestCitationWorkflow(unittest.TestCase):
                 return prepared, task
             time.sleep(.015)
         self.fail("Audit did not finish.")
+
+    def test_manual_resolution_rechecks_affected_claim_and_keeps_other_evidence(self):
+        version = self.paper["source_version_id"]
+        passage = call(self.worker, "source.read", topic_id=self.topic, source_version_id=version)["passages"][0]
+        assessed = []
+
+        class Model:
+            key = "fixture"
+
+            def audit(self, checks, sources, cancelled, progress=None):
+                assessed.append(checks[0]["claim"])
+                evidence = {"id": passage["passage_id"], "quote": "human-checked citation evidence."}
+                result = {"id": "0", "status": "supported", "origin": "original", "evidence": [evidence]}
+                return {"checks": [result]}, {passage["passage_id"]: {"source_version_id": version}}, [], {}, None
+
+        self.worker.agent = Model()
+        draft = call(self.worker, "draft.import", topic_id=self.topic, name="Review.pdf", content=make_pdf(
+            "The evidence was checked [1].", "Humans checked the evidence [2].", "References",
+            self.draft_text[-3], "[2] Sam Smith. 2024. A study outside the available corpus."))
+        self.assertEqual([r["status"] for r in draft["versions"][0]["references"]], ["matched", "unmatched"])
+        self.assertEqual(self.start(draft, whole_document=True)[1]["status"], "partial")
+        updated = call(self.worker, "draft.resolve_reference", topic_id=self.topic, draft_id=draft["draft_id"],
+                       version_id=draft["versions"][0]["version_id"], ref_key="2", paper_id=self.paper["paper_id"])
+        old = updated["versions"][0]["reports"][0]["findings"]
+        self.assertEqual(old[1]["claims"][0]["status"], "blocked")
+        self.assertEqual(self.start(updated, whole_document=True)[1]["status"], "completed")
+        new = call(self.worker, "draft.list", topic_id=self.topic)["items"][0]["versions"][0]["reports"][0]["findings"]
+        self.assertEqual(assessed, ["The evidence was checked [1].", "Humans checked the evidence [2]."])
+        self.assertEqual(new[0]["claims"], old[0]["claims"])
+        self.assertEqual(new[1]["claims"][0]["status"], "supported")
+        self.assertTrue(new[1]["claims"][0]["anchor_ids"])
 
     def test_whole_manuscript_secondary_source_and_missing_original(self):
         statement = "The earlier study used human-checked evidence [1, 2]."

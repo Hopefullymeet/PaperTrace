@@ -8,9 +8,26 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from model_agent import ModelAgent, ModelFailure
+from model_agent import ModelAgent, ModelFailure, reply_instruction
 from research_tools import ResearchTools
 import test_literature
+
+
+class TestReplyLanguage(unittest.TestCase):
+    def test_current_question_selects_reply_language(self):
+        for question, language in (("Who labelled the pairs?", "English"), ("谁标注的？", "Simplified Chinese"),
+                                   ("Who labelled them? Please answer in Chinese.", "Simplified Chinese"),
+                                   ("请用英文回答：谁标注的？", "English"), ("Please reply in French.", "French")):
+            with self.subTest(question=question):
+                self.assertEqual(reply_instruction(question), f"Reply language: {language}.\n")
+                agent = ModelAgent(Path("."), "fixture")
+                raw = {"sentences": [{"text": "Example", "evidence": []}]}
+                with patch.object(agent, "run_research", return_value=(raw, {}, [], {}, None)) as run:
+                    agent.answer_full_text(question, [], threading.Event(), name_session=True)
+                prompt = run.call_args.args[0]
+                self.assertIn(reply_instruction(question), prompt)
+                for field in ("session_title", "wiki_reason", "follow_up"):
+                    self.assertIn(field, prompt)
 
 
 class ScriptedProvider(BaseHTTPRequestHandler):

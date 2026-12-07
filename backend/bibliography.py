@@ -195,12 +195,16 @@ def arxiv_metadata(identifier, provider):
     entry = feed.find("a:entry", ATOM)
     if entry is None:
         raise PublicServiceError("NOT_FOUND", "arXiv did not find this identifier.", "correct_request", False)
-    def field(tag):
-        return " ".join(entry.findtext(tag, "", ATOM).split())
-    returned = arxiv_id(field("a:id"))
+    returned = arxiv_id(entry.findtext("a:id", "", ATOM))
     if (not returned or (returned != identifier and
                          (re.search(r"v\d+$", identifier) or re.sub(r"v\d+$", "", returned) != identifier))):
         raise PublicServiceError("NOT_FOUND", "arXiv did not find this identifier.", "correct_request", False)
+    return arxiv_entry(entry, returned, provider)
+
+
+def arxiv_entry(entry, returned, provider):
+    def field(tag):
+        return " ".join(entry.findtext(tag, "", ATOM).split())
     published = field("a:published")[:4]
     result = {"title": field("a:title"), "arxiv_id": returned,
               "authors": [a.findtext("a:name", "", ATOM) for a in entry.findall("a:author", ATOM)],
@@ -276,7 +280,30 @@ def recognize_publication(index, header, saved_title, authors):
         author_text = normalize_venue(re.sub(r"(?<=[^\W\d_])\d+\b", "", front + " " + " ".join(authors)))
         verified = any(name and " " + name + " " in " " + author_text + " " for name in names)
         return records, verified
-    return (records, False) if records else (([preprint], True) if preprint else ([], False))
+    if records or preprint:
+        return (records, False) if records else ([preprint], True)
+
+    # Small-cap fonts can split a distinctive title prefix into fragments.
+    prefix = title.split(":", 1)[0].strip()
+    term = normalize_venue(prefix)
+    if ":" in title and prefix.isupper() and len(prefix) <= 16:
+        term = term.replace(" ", "")
+    if len(term) < 4:
+        return [], False
+    query = urlencode({"search_query": f'ti:"{term}"', "max_results": 5})
+    try:
+        entries = ET.fromstring(fetch(ARXIV + "?" + query)).findall("a:entry", ATOM)
+    except (ET.ParseError, PublicServiceError):
+        return [], False
+    author_line = normalize_venue(re.sub(r"(?<=[^\W\d_])\d+", "", index.get("author_line", "")))
+    for entry in entries:
+        aid = arxiv_id(entry.findtext("a:id", "", ATOM))
+        candidate = normalize_venue(entry.findtext("a:title", "", ATOM)).replace(" ", "")
+        if aid and candidate == normalize_venue(title).replace(" ", ""):
+            record = arxiv_entry(entry, aid, "arXiv")
+            if any(" " + normalize_venue(name) + " " in " " + author_line + " " for name in record["authors"]):
+                candidates[aid] = record
+    return list(candidates.values()), len(candidates) == 1
 
 
 def abstract_text(index):

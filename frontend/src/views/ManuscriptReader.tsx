@@ -37,7 +37,8 @@ function CitationPins({ topic, draft, version, page, selected, onSelect }: {
       onClick={e => onSelect(mark, e.currentTarget)}/>))}</>
 }
 
-export function ManuscriptReader({ topic, draft, version, report, name, onAsk, onError, onChoose, busy, onLocalizedCheck }: {
+export function ManuscriptReader({ topic, draft, version, report, name, onAsk, onError, onChoose, busy, onLocalizedCheck, papers, onResolve }: {
+  papers: { paper_id: string; title: string }[]; onResolve: (key: string, paperId: string) => Promise<void>
   busy: boolean; onLocalizedCheck: () => void
   topic: string; draft: string; version: Snapshot; report?: Report; name: string; onAsk: (question: string, mark?: CitationMark) => Promise<void>; onError: (err: unknown) => void; onChoose: () => void
 }) {
@@ -163,6 +164,13 @@ export function ManuscriptReader({ topic, draft, version, report, name, onAsk, o
           const f = report?.findings.find(f => f.sentence_id === mark.sentence_id && f.ref_key === key)
           const ref = version.references?.find(r => r.key === key)
           return <section key={key}><h4>{ref?.title || ref?.text || key}</h4>
+            {ref && ['unmatched', 'ambiguous', 'user_confirmed'].includes(ref.status) &&
+              <select aria-label={t('选择引用文献', 'Select cited paper') + ' [' + key + ']'}
+                disabled={busy || !papers.length} value="" style={{ maxWidth: '100%' }}
+                onChange={e => void onResolve(key, e.currentTarget.value).catch(onError)}>
+                <option value="" disabled>{ref.target_title || t('选择引用文献', 'Select cited paper')}</option>
+                {papers.map(p => <option key={p.paper_id} value={p.paper_id}>{p.title}</option>)}
+              </select>}
             {f?.needs_review && <p>{tr('Evidence needs review')}</p>}
             {f ? f.claims.map((c,i) => <div key={i}><b>{tr(states[c.status])}</b><AuditText text={tr(c.limit)}/>
               {c.anchor_ids[0] && <SourceQuote id={c.anchor_ids[0]}/>}
